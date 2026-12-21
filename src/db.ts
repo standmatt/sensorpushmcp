@@ -94,6 +94,12 @@ export const MIGRATIONS: readonly string[] = [
   `
   DELETE FROM sync_state WHERE key IN ('samples_cursor', 'deep_resync_at');
   `,
+  // 4: where each sample came from: 'api' (the sync) or 'csv' (an app export,
+  // imported only for the period before the API's first sample).
+  `
+  ALTER TABLE samples ADD COLUMN source TEXT NOT NULL DEFAULT 'api'
+    CHECK (source IN ('api', 'csv'));
+  `,
 ];
 
 export function openDb(path: string = resolveDbPath()): DB {

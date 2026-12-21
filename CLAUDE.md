@@ -20,6 +20,9 @@ if you touched a script.
 - **Samples are idempotent** (`PRIMARY KEY (sensor_id, observed)`, `INSERT OR
 IGNORE`); the sync relies on re-reading overlapping windows. The cursor never
   moves backwards.
+- **The API is the source of truth where it has data.** CSV imports only add
+  samples from before a sensor's first `source = 'api'` sample (Matt's call,
+  2026-12-21), tagged `source = 'csv'`, and never overwrite.
 - **Measure names are SQL column names**: they must come from `MEASURES` and pass
   `checkMeasures`. Everything else is a bound parameter.
 - **Times are epoch ms in the database** and ISO-8601 with the local offset in

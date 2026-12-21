@@ -251,6 +251,44 @@ export class Store {
     return added;
   }
 
+  /** The sensor's first sample from the API (not an import), or null. */
+  apiOldest(sensorId: string): number | null {
+    const row = this.db
+      .prepare("SELECT MIN(observed) AS t FROM samples WHERE sensor_id = ? AND source = 'api'")
+      .get(sensorId) as { t: number | null };
+    return row.t;
+  }
+
+  /**
+   * Insert imported (CSV) samples for one sensor, tagged source = 'csv'. Never
+   * overwrites a stored sample. Returns how many were new.
+   */
+  importSamples(
+    sensorId: string,
+    rows: ReadonlyArray<{ observed: number; values: Partial<Record<Measure, number>> }>,
+  ): number {
+    const stmt = this.db.prepare(
+      `INSERT OR IGNORE INTO samples (sensor_id, observed, temperature, humidity, dewpoint, vpd,
+         barometric_pressure, source)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'csv')`,
+    );
+    let added = 0;
+    this.db.transaction(() => {
+      for (const { observed, values: v } of rows) {
+        added += stmt.run(
+          sensorId,
+          observed,
+          num(v.temperature),
+          num(v.humidity),
+          num(v.dewpoint),
+          num(v.vpd),
+          num(v.barometric_pressure),
+        ).changes;
+      }
+    })();
+    return added;
+  }
+
   // ── Reads for the MCP tools ───────────────────────────────────────────────
 
   iso(ms: number | null): string | null {
@@ -600,7 +638,8 @@ export class Store {
       .get() as { finished_at: number } | undefined;
     const perSensor = this.db
       .prepare(
-        `SELECT s.name, s.id, COUNT(x.observed) AS samples, MIN(x.observed) AS first, MAX(x.observed) AS last
+        `SELECT s.name, s.id, COUNT(x.observed) AS samples, MIN(x.observed) AS first, MAX(x.observed) AS last,
+           SUM(x.source = 'csv') AS imported
          FROM sensors s LEFT JOIN samples x ON x.sensor_id = s.id
          GROUP BY s.id ORDER BY s.name COLLATE NOCASE`,
       )
@@ -610,6 +649,7 @@ export class Store {
       samples: number;
       first: number | null;
       last: number | null;
+      imported: number | null;
     }>;
     const cursor = this.getState('samples_cursor');
     return {
@@ -630,6 +670,7 @@ export class Store {
         name: s.name,
         id: s.id,
         samples: s.samples,
+        imported_from_csv: s.imported ?? 0,
         first_reading: this.iso(s.first),
         last_reading: this.iso(s.last),
       })),

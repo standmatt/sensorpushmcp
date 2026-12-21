@@ -46,12 +46,29 @@ Readings are in SensorPush's units: °F, %RH, kPa (VPD), inHg.
 - **Sensors and gateways** (names, battery, signal) refresh every 15 minutes.
 - Failures back off exponentially (up to an hour) and are visible in `sync_status`.
 
+## Older history (CSV import)
+
+SensorPush's cloud only has what reached it through a gateway (for Garage, from
+1 Dec 2025). Earlier readings that only reached the phone app can be exported
+from the app (a zip of `<Name>-starts-…-ends-….csv` files) and imported:
+
+```bash
+./scripts/import-csv.sh ~/Downloads/SensorPushData.zip --dry-run   # report only
+./scripts/import-csv.sh ~/Downloads/SensorPushData.zip
+```
+
+**The API wins wherever it has data:** only rows from before a sensor's first API
+sample are imported, tagged `source = 'csv'`; nothing stored is ever overwritten,
+so re-running adds nothing. Timestamps in the export are local time (verified
+against the API); the repeated hour when clocks fall back is placed correctly.
+
 ## Layout
 
 | Path                                | What                                                              |
 | ----------------------------------- | ----------------------------------------------------------------- |
 | `src/sensorpush.ts`                 | SensorPush API client: auth, token cache, per-endpoint pacing     |
 | `src/sync.ts`                       | The sync job (backfill, overlap, daily resync, resume)            |
+| `src/csv.ts`, `src/import.ts`       | CSV export parsing and import; `src/import-cli.ts` runs it        |
 | `src/store.ts`                      | Every database read and write (sync and MCP share it)             |
 | `src/mcp.ts`                        | The MCP tools                                                     |
 | `src/routes.ts`                     | `/mcp`: key check, lockout, Host/Origin checks                    |
@@ -61,6 +78,7 @@ Readings are in SensorPush's units: °F, %RH, kPa (VPD), inHg.
 | `src/time.ts`, `src/logging.ts`     | Time zones on Intl; pino options that redact auth headers         |
 | `src/*.test.ts`, `src/testing.ts`   | Vitest, with a fake SensorPush                                    |
 | `deploy.sh`, `scripts/set-keys.sh`  | Deploy; set the connector key and SensorPush login (from the Mac) |
+| `scripts/import-csv.sh`             | Import an app CSV export into production (from the Mac)           |
 | `infra/matcreator-sensorpush.patch` | Shared proxy + backup changes, applied in the MatCreator repo     |
 
 ## Commands
