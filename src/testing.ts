@@ -25,25 +25,28 @@ export const MCP_KEY = 'm'.repeat(64);
 /**
  * In-memory SensorPush: sensors, gateways and a per-sensor list of samples.
  * `samples()` behaves as documented: [startTime, stopTime), filled from the
- * oldest, at most `limit` per sensor, returned newest first.
+ * oldest, at most `limit` per sensor, returned newest first. `active` is a
+ * filter, as in the real API: unset/true = only active sensors, false = ONLY
+ * inactive ones (the bug the first deploy hit).
  */
 export class FakeApi implements SensorPushApi {
   sensorMap: Record<string, ApiSensor> = {
     'A.1': { id: 'A.1', name: 'Freezer', type: 'HT1', battery_voltage: 2.9, rssi: -60 },
     'B.2': { id: 'B.2', name: 'Living Room', type: 'HTP.xw', battery_voltage: 3.0, rssi: -50 },
+    'C.3': { id: 'C.3', name: 'Old Shed', type: 'HT1', active: false },
   };
   gatewayMap: Record<string, ApiGateway> = {
     Home: { name: 'Home', last_seen: new Date(T0).toISOString(), version: '1.2' },
   };
-  data: Record<string, ApiSample[]> = { 'A.1': [], 'B.2': [] };
+  data: Record<string, ApiSample[]> = { 'A.1': [], 'B.2': [], 'C.3': [] };
   calls: { endpoint: string; req?: SamplesRequest }[] = [];
   failNext: Error | null = null;
-  /** Make the next response truncated with this last_time. */
+  /** Make the next window call (limit > 1, not a probe) truncated with this last_time. */
   truncateAt: number | null = null;
 
   async sensors() {
     this.calls.push({ endpoint: 'sensors' });
-    return this.sensorMap;
+    return Object.fromEntries(Object.entries(this.sensorMap).filter(([, s]) => s.active !== false));
   }
   async gateways() {
     this.calls.push({ endpoint: 'gateways' });
@@ -58,13 +61,15 @@ export class FakeApi implements SensorPushApi {
     }
     const start = Date.parse(req.startTime!);
     let stop = Date.parse(req.stopTime!);
-    const truncated = this.truncateAt !== null;
-    if (this.truncateAt !== null) {
+    const truncated = this.truncateAt !== null && req.limit > 1;
+    if (truncated && this.truncateAt !== null) {
       stop = this.truncateAt;
       this.truncateAt = null;
     }
     const sensors: Record<string, ApiSample[]> = {};
+    const wantActive = req.active ?? true;
     for (const [id, list] of Object.entries(this.data)) {
+      if ((this.sensorMap[id]?.active !== false) !== wantActive) continue;
       sensors[id] = list
         .filter((s) => {
           const t = Date.parse(s.observed);

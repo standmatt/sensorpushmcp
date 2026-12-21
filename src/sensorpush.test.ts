@@ -76,7 +76,8 @@ describe('SensorPushClient', () => {
     expect(h.calls[0]!.body).toEqual({ email: 'me@example.com', password: 'hunter2' });
     expect(h.calls[1]!.body).toEqual({ authorization: 'code' });
     expect(h.calls[2]!.auth).toMatch(/^h\./); // no "Bearer"
-    expect(h.calls[2]!.body).toEqual({ active: false });
+    // No `active` flag: false would mean "only inactive sensors".
+    expect(h.calls[2]!.body).toEqual({});
   });
 
   it('reuses the token until shortly before it expires', async () => {

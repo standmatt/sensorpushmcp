@@ -33,9 +33,12 @@ Readings are in SensorPush's units: °F, %RH, kPa (VPD), inHg.
 
 ## Sync
 
-- **First run:** backfills `SP_BACKFILL_DAYS` (365) in 5-day windows. SensorPush
-  allows about one call a minute, so a year takes roughly an hour; the cursor
-  is saved after every window, so a restart resumes rather than starts over.
+- **First run:** backfills **all** history, with no cutoff. One call asks SensorPush
+  for its oldest sample (the API fills from the oldest), and the backfill starts
+  there in 5-day windows; if that finds nothing it falls back to
+  `SP_BACKFILL_DAYS` (365). SensorPush allows about one call a minute, so each
+  year takes roughly an hour; the cursor is saved after every window, so a
+  restart resumes rather than starts over.
 - **Every 5 minutes:** fetches from the last cursor minus 2 hours, so samples a
   gateway uploads late still land. Duplicates are ignored (`PRIMARY KEY
 (sensor_id, observed)`).

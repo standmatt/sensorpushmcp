@@ -40,13 +40,12 @@ All from the Mac, with `gcloud` signed in. Each step is a production change.
 
 2. **DNS.** `A  sensors  35.237.16.153`. ✅ done (resolves on 1.1.1.1 and 8.8.8.8)
 
-3. **Shared proxy + backups (MatCreator repo).**
+3. **Shared proxy (MatCreator repo).**
 
    ```bash
    cd ~/MatCreator
    git apply ~/sensorpushmcp/infra/matcreator-sensorpush.patch
    ./infra/edge/deploy-edge.sh          # validates on the VM, then restarts Caddy (1–2 s blip for every site)
-   ./scripts/backup/install.sh          # updates the nightly backup job
    ```
 
    The patch adds the `sensors` site block (hardened headers, a JSON-only CSP, a
@@ -75,15 +74,24 @@ All from the Mac, with `gcloud` signed in. Each step is a production change.
    confirms through the real proxy that `/api/health` is 200 and an
    unauthenticated `/mcp` is 401.
 
-6. **Claude connector.** In Claude: Settings → Connectors → Add custom connector:
+6. **Backups (MatCreator repo).** Only after the first deploy: the backup job
+   fails for an app whose `/opt/<app>/app` doesn't exist yet (the other apps
+   are still backed up).
+
+   ```bash
+   cd ~/MatCreator && ./scripts/backup/install.sh   # updates the job and runs one backup
+   ```
+
+7. **Claude connector.** In Claude: Settings → Connectors → Add custom connector:
    - URL: `https://sensors.mattstandiford.com/mcp`
    - Authentication: **No sign-in**
    - Request headers → Add header: name `Authorization`, value
      `Bearer <connector key>` (from step 4)
 
-7. **Watch the backfill.** Ask Claude for `sync_status`, or check the logs. A
-   year of history takes about an hour. It goes oldest first, so today's
-   readings appear at the end of that hour.
+8. **Watch the backfill.** Ask Claude for `sync_status`, or check the logs. A
+   pulls your whole SensorPush history, oldest first, at about an hour per year
+   of it (the logs show `SensorPush backfill starting` with the oldest sample
+   found, then one line per window). Today's readings appear at the end.
 
 ## Later deploys
 

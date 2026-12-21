@@ -5,7 +5,8 @@
  * Samples are fetched in windows of at most `windowDays` (so no sensor gets
  * near the per-call `limit`) from `start` up to the time the run began:
  *
- *   • first run: start = now − backfillDays (the backfill)
+ *   • first run: start = the oldest sample SensorPush has (findHistoryStart),
+ *     so the backfill pulls the whole history; at least backfillDays back
  *   • later runs: start = the stored cursor − overlapMinutes, so samples that a
  *     gateway uploads late still land; re-fetched samples are ignored
  *   • once a day: start goes back deepResyncDays, to pick up anything a gateway
@@ -20,6 +21,10 @@ import type { Store } from './store';
 
 export interface SyncConfig {
   intervalMs: number;
+  /**
+   * The backfill goes back to the oldest sample SensorPush has; this is only the
+   * minimum, used too if that can't be found.
+   */
   backfillDays: number;
   overlapMs: number;
   deepResyncDays: number;
@@ -43,6 +48,10 @@ export const DEFAULT_SYNC: SyncConfig = {
 };
 
 const DAY = 86_400_000;
+/** Where the search for the oldest sample starts: before SensorPush existed. */
+export const HISTORY_FLOOR = Date.UTC(2014, 0, 1);
+/** Probe calls findHistoryStart may make (each covers what the API allows). */
+const MAX_PROBES = 20;
 const MAX_BACKOFF_MS = 60 * 60_000;
 export const SYNC_NOW_COOLDOWN_MS = 2 * 60_000;
 
@@ -142,7 +151,13 @@ export class SyncJob {
       const deepAt = Number(store.getState('deep_resync_at') ?? 0);
       let deep = false;
       if (stored === null) {
-        windowStart = runStart - config.backfillDays * DAY;
+        const found = await this.findHistoryStart(runStart);
+        apiCalls += found.calls;
+        windowStart = Math.min(found.oldest ?? Infinity, runStart - config.backfillDays * DAY);
+        this.log?.info(
+          { oldest: found.oldest === null ? null : new Date(found.oldest).toISOString() },
+          'SensorPush backfill starting',
+        );
         store.setState('deep_resync_at', String(runStart));
       } else {
         windowStart = Number(stored) - config.overlapMs;
@@ -161,17 +176,24 @@ export class SyncJob {
           stopTime: new Date(stop).toISOString(),
           limit: config.limit,
           measures: [...MEASURES],
-          active: false,
         });
         apiCalls++;
         pages++;
-        samplesAdded += store.insertSamples(res.sensors ?? {});
+        const added = store.insertSamples(res.sensors ?? {});
+        samplesAdded += added;
         const next = this.nextStart(start, stop, res);
         start = next;
         // Everything before `start` is now stored for every sensor. Never move
         // the cursor backwards (the overlap and deep resync re-read old data).
         cursor = Math.max(start, stored === null ? -Infinity : Number(stored));
         store.setState('samples_cursor', String(cursor));
+        // Progress for a long backfill (a run otherwise logs only when it ends).
+        if (added > 0) {
+          this.log?.info(
+            { added, through: new Date(start).toISOString() },
+            'SensorPush sync window',
+          );
+        }
       }
       const incomplete = start < runStart;
       if (deep && !incomplete) store.setState('deep_resync_at', String(runStart));
@@ -208,6 +230,37 @@ export class SyncJob {
         error,
       };
     }
+  }
+
+  /**
+   * The oldest sample SensorPush has for any sensor. The API fills from the oldest
+   * sample after startTime, so one call with limit 1 from HISTORY_FLOOR finds it.
+   * A response truncated (by the API's time/size limits) before reaching a
+   * sample continues from its last_time.
+   */
+  private async findHistoryStart(
+    runStart: number,
+  ): Promise<{ oldest: number | null; calls: number }> {
+    let from = HISTORY_FLOOR;
+    let calls = 0;
+    while (calls < MAX_PROBES && from < runStart) {
+      const res = await this.api.samples({
+        startTime: new Date(from).toISOString(),
+        stopTime: new Date(runStart).toISOString(),
+        limit: 1,
+        measures: ['temperature'],
+      });
+      calls++;
+      const times = Object.values(res.sensors ?? {})
+        .flat()
+        .map((s) => Date.parse(s.observed))
+        .filter(Number.isFinite);
+      if (times.length > 0) return { oldest: Math.min(...times), calls };
+      const last = res.last_time ? Date.parse(res.last_time) : NaN;
+      if (!res.truncated || !(last > from)) break;
+      from = last;
+    }
+    return { oldest: null, calls };
   }
 
   /** Where the next window starts, given one call's response. */

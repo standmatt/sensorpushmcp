@@ -11,14 +11,48 @@ describe('sync', () => {
     expect(r).toMatchObject({ ok: true, incomplete: false, syncedThrough: T0 });
     expect(r.samplesAdded).toBe(30 * 144);
     expect(count(h)).toBe(30 * 144);
-    // sensors + gateways + 6 five-day windows
+    // sensors + gateways + the oldest-sample probe + 6 five-day windows
     expect(h.api.calls.map((c) => c.endpoint)).toEqual([
       'sensors',
       'gateways',
-      ...Array(6).fill('samples'),
+      ...Array(7).fill('samples'),
     ]);
     expect(h.app.store.allSensors().map((s) => s.name)).toEqual(['Freezer', 'Living Room']);
     expect(h.app.store.syncStatus().last_sync).toMatchObject({ ok: true, samples_added: 4320 });
+  });
+
+  it('backfills the whole history, however old, with no cutoff', async () => {
+    const h = setup(); // backfillDays: 30
+    h.api.fill('A.1', T0 - 900 * DAY, T0, DAY, () => ({ temperature: 1 }));
+    h.api.fill('B.2', T0 - 400 * DAY, T0, DAY, () => ({ temperature: 70 }));
+    const r = await h.app.sync!.runOnce();
+    expect(r).toMatchObject({ ok: true, incomplete: false });
+    expect(count(h)).toBe(900 + 400);
+    const probe = h.api.calls.find((c) => c.endpoint === 'samples')!;
+    expect(probe.req).toMatchObject({ limit: 1, startTime: '2014-01-01T00:00:00.000Z' });
+    const firstWindow = h.api.calls.filter((c) => c.endpoint === 'samples')[1]!;
+    expect(firstWindow.req!.startTime).toBe(new Date(T0 - 900 * DAY).toISOString());
+  });
+
+  it('keeps probing past a truncated probe, and falls back to backfillDays with no data', async () => {
+    const h = setup();
+    h.api.fill('A.1', T0 - 50 * DAY, T0, DAY, () => ({ temperature: 1 }));
+    const real = h.api.samples.bind(h.api);
+    let probes = 0;
+    h.api.samples = async (req) => {
+      if (req.limit === 1 && ++probes === 1) {
+        return { sensors: {}, truncated: true, last_time: new Date(T0 - 2000 * DAY).toISOString() };
+      }
+      return real(req);
+    };
+    await h.app.sync!.runOnce();
+    expect(probes).toBe(2);
+    expect(count(h)).toBe(50);
+
+    const empty = setup();
+    await empty.app.sync!.runOnce();
+    const windows = empty.api.calls.filter((c) => c.endpoint === 'samples' && c.req!.limit > 1);
+    expect(windows[0]!.req!.startTime).toBe(new Date(T0 - 30 * DAY).toISOString());
   });
 
   it('later runs start at the cursor minus the overlap and add only new samples', async () => {
@@ -68,7 +102,7 @@ describe('sync', () => {
     expect(r.ok).toBe(true);
     expect(count(h)).toBe(2 * 1440);
     const samples = h.api.calls.filter((c) => c.endpoint === 'samples');
-    expect(samples[1]!.req!.startTime).toBe(new Date(T0 - DAY).toISOString());
+    expect(samples[2]!.req!.startTime).toBe(new Date(T0 - DAY).toISOString()); // [0] is the probe
   });
 
   it('continues past a sensor that hits the per-call limit', async () => {
@@ -95,7 +129,7 @@ describe('sync', () => {
     const realSamples = h.api.samples.bind(h.api);
     let n = 0;
     h.api.samples = async (req) => {
-      if (++n === 2) throw new Error('/samples: HTTP 500 boom');
+      if (++n === 3) throw new Error('/samples: HTTP 500 boom'); // probe, window, this
       return realSamples(req);
     };
     const r = await h.app.sync!.runOnce();
@@ -108,6 +142,17 @@ describe('sync', () => {
     h.api.samples = realSamples;
     expect((await h.app.sync!.runOnce()).ok).toBe(true);
     expect(count(h)).toBe(10 * 24);
+  });
+
+  it('never filters to inactive sensors (active: false means ONLY inactive)', async () => {
+    const h = setup();
+    h.api.fill('B.2', T0 - DAY, T0, HOUR, () => ({ temperature: 70 }));
+    const r = await h.app.sync!.runOnce();
+    expect(r.samplesAdded).toBe(24);
+    expect(h.app.store.allSensors().map((s) => s.name)).toEqual(['Freezer', 'Living Room']);
+    for (const c of h.api.calls.filter((c) => c.endpoint === 'samples')) {
+      expect(c.req).not.toHaveProperty('active');
+    }
   });
 
   it('shares a run in progress', async () => {

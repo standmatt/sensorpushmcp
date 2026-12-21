@@ -84,7 +84,10 @@ export interface SamplesRequest {
   limit: number;
   sensors?: string[];
   measures?: Measure[];
-  /** false = include inactive sensors too. */
+  /**
+   * A filter, not an "include" switch: true (the API's default) returns only active
+   * sensors, false returns ONLY inactive ones. Leave it unset.
+   */
   active?: boolean;
 }
 
@@ -153,8 +156,8 @@ export class SensorPushClient implements SensorPushApi {
   }
 
   sensors(): Promise<Record<string, ApiSensor>> {
-    // active: false lists every sensor, not just the active ones.
-    return this.authed('/devices/sensors', { active: false });
+    // No `active` flag: it's a filter, and false would return only inactive sensors.
+    return this.authed('/devices/sensors', {});
   }
 
   gateways(): Promise<Record<string, ApiGateway>> {
