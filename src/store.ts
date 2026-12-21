@@ -29,6 +29,8 @@ export type Interval = keyof typeof INTERVALS | 'raw' | 'auto';
 
 /** Most points a readings call returns across all its sensors. */
 export const MAX_POINTS = 2000;
+/** Most buckets (empty ones included) a bucketed readings call will look at. */
+export const MAX_BUCKETS = 20_000;
 /** `auto` aims for about this many points per sensor. */
 const AUTO_TARGET_POINTS = 300;
 /** Most rows find_excursions will scan in one call. */
@@ -448,63 +450,47 @@ export class Store {
       } else {
         const size = INTERVALS[interval];
         if (!Number.isInteger(size)) throw badRequest(`Unknown interval ${String(interval)}`);
-        // Aggregated here while reading in primary-key (time) order, not with SQL
-        // GROUP BY: that sorts every row in the range through a temp table, and
-        // the container's /tmp is a 16 MB tmpfs (it failed with "database or disk
-        // is full" once years of history were imported). Memory here is one
-        // accumulator per bucket.
-        const k = measures.length;
-        const buckets = new Map<
-          number,
-          { n: number; sum: number[]; cnt: number[]; min: number[]; max: number[] }
-        >();
-        const rows = this.db
-          .prepare(
-            `SELECT observed, ${measures.join(', ')} FROM samples
-             WHERE sensor_id = ? AND observed >= ? AND observed < ? ORDER BY observed`,
-          )
-          .raw(true)
-          .iterate(s.id, range.from, range.to) as IterableIterator<Array<number | null>>;
-        for (const row of rows) {
-          const key = Math.floor(this.localMs(row[0] as number) / size);
-          let b = buckets.get(key);
-          if (!b) {
-            if (total + buckets.size + 1 > MAX_POINTS) throw tooMany(buckets.size + 1, total);
-            b = {
-              n: 0,
-              sum: new Array<number>(k).fill(0),
-              cnt: new Array<number>(k).fill(0),
-              min: new Array<number>(k).fill(Infinity),
-              max: new Array<number>(k).fill(-Infinity),
-            };
-            buckets.set(key, b);
-          }
-          b.n++;
-          for (let i = 0; i < k; i++) {
-            const v = row[i + 1];
-            if (v === null || v === undefined) continue;
-            b.sum[i]! += v;
-            b.cnt[i]!++;
-            if (v < b.min[i]!) b.min[i] = v;
-            if (v > b.max[i]!) b.max[i] = v;
-          }
+        // One SQL aggregate per bucket, over [bucket start, next bucket start):
+        // each is a primary-key range read, aggregated in C. Not a GROUP BY on a
+        // computed bucket: SQLite sorts every row in the range through a temp
+        // table for that, and the container's /tmp is a 16 MB tmpfs ("database or
+        // disk is full" once years of history were imported). Not per-row JS
+        // either: that took 11.6 s for all history on the VM. Boundaries are
+        // local wall-clock times (DST-aware): the fall-back day's 1 am bucket
+        // spans both passes; the spring-forward gap gives an empty, skipped bucket.
+        const first = Math.floor(this.localMs(range.from) / size);
+        const last = Math.floor(this.localMs(range.to - 1) / size);
+        if (last - first + 1 > MAX_BUCKETS) {
+          throw badRequest(
+            `That's ${last - first + 1} ${interval} buckets (max ${MAX_BUCKETS}); use a coarser interval or "auto".`,
+          );
         }
-        // Sorted, since the repeated fall-back hour can revisit a bucket.
-        points = [...buckets.entries()]
-          .sort((a, b) => a[0] - b[0])
-          .map(([key, b]) => {
-            const out: Record<string, unknown> = {
-              start: this.localBucketIso(key * size),
-              samples: b.n,
-            };
-            measures.forEach((m, i) => {
-              if (b.cnt[i] === 0) return;
-              out[`${m}_avg`] = round(b.sum[i]! / b.cnt[i]!);
-              out[`${m}_min`] = round(b.min[i]);
-              out[`${m}_max`] = round(b.max[i]);
-            });
-            return out;
-          });
+        const cols = measures
+          .map((m) => `AVG(${m}) AS ${m}_avg, MIN(${m}) AS ${m}_min, MAX(${m}) AS ${m}_max`)
+          .join(', ');
+        const stmt = this.db.prepare(
+          `SELECT COUNT(*) AS n, ${cols} FROM samples
+           WHERE sensor_id = ? AND observed >= ? AND observed < ?`,
+        );
+        points = [];
+        let prevEnd = range.from;
+        for (let key = first; key <= last; key++) {
+          const start = Math.max(prevEnd, this.instantOfLocal(key * size));
+          const end = Math.min(range.to, this.instantOfLocal((key + 1) * size));
+          if (end <= start) continue;
+          prevEnd = end;
+          const r = stmt.get(s.id, start, end) as Record<string, number | null>;
+          if (!r.n) continue;
+          if (total + points.length + 1 > MAX_POINTS) throw tooMany(points.length + 1, total);
+          const out: Record<string, unknown> = { start: this.iso(start), samples: r.n };
+          for (const m of measures) {
+            if (r[`${m}_avg`] === null) continue;
+            out[`${m}_avg`] = round(r[`${m}_avg`]);
+            out[`${m}_min`] = round(r[`${m}_min`]);
+            out[`${m}_max`] = round(r[`${m}_max`]);
+          }
+          points.push(out);
+        }
       }
       total += points.length;
       result.push({ sensor: { id: s.id, name: s.name }, points });
@@ -727,10 +713,9 @@ export class Store {
     return out;
   }
 
-  /** ISO time of a bucket whose start is given in local wall-clock ms. */
-  private localBucketIso(localMs: number): string {
-    const wall = new Date(localMs).toISOString().slice(0, 19);
-    return toLocalIso(parseDateTime(wall, this.timeZone), this.timeZone);
+  /** The instant of a local wall-clock time given as ms (the inverse of localMs). */
+  private instantOfLocal(localMs: number): number {
+    return parseDateTime(new Date(localMs).toISOString().slice(0, 19), this.timeZone);
   }
 }
 

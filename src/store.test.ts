@@ -206,3 +206,76 @@ describe('query plans', () => {
     expect(seen.length).toBeGreaterThan(0);
   });
 });
+
+describe('buckets across DST', () => {
+  async function minutes(fromIso: string, toIso: string) {
+    const h = setup();
+    await h.app.sync!.runOnce();
+    const from = Date.parse(fromIso);
+    const to = Date.parse(toIso);
+    const samples = [];
+    for (let t = from; t < to; t += MIN) {
+      samples.push({ observed: new Date(t).toISOString(), temperature: 50 });
+    }
+    h.app.store.insertSamples({ 'A.1': samples });
+    return h.app.store;
+  }
+  const hourly = (s: Awaited<ReturnType<typeof minutes>>, day: string) =>
+    s
+      .readings({
+        sensors: s.resolveSensors(['freezer']),
+        range: s.range(day, day),
+        interval: '1h',
+        measures: ['temperature'],
+      })
+      .sensors[0]!.points.map((p) => [p.start, p.samples]);
+
+  it('fall back: 25 hours of readings in 24 buckets, the 1 am bucket holding both passes', async () => {
+    const s = await minutes('2025-11-02T04:00:00Z', '2025-11-03T05:00:00Z');
+    const pts = hourly(s, '2025-11-02');
+    expect(pts).toHaveLength(24);
+    expect(pts.slice(0, 3)).toEqual([
+      ['2025-11-02T00:00:00-04:00', 60],
+      ['2025-11-02T01:00:00-04:00', 120],
+      ['2025-11-02T02:00:00-05:00', 60],
+    ]);
+    expect(pts.reduce((n, p) => n + (p[1] as number), 0)).toBe(25 * 60);
+  });
+
+  it('spring forward: 23 hours in 23 buckets, none overlapping', async () => {
+    const s = await minutes('2026-03-08T05:00:00Z', '2026-03-09T04:00:00Z');
+    const pts = hourly(s, '2026-03-08');
+    expect(pts).toHaveLength(23);
+    expect(pts.slice(0, 3)).toEqual([
+      ['2026-03-08T00:00:00-05:00', 60],
+      ['2026-03-08T01:00:00-05:00', 60],
+      ['2026-03-08T03:00:00-04:00', 60],
+    ]);
+    expect(pts.reduce((n, p) => n + (p[1] as number), 0)).toBe(23 * 60);
+  });
+
+  it('daily buckets on DST days are 25 and 23 hours long', async () => {
+    const s = await minutes('2025-11-01T04:00:00Z', '2025-11-04T05:00:00Z');
+    const days = s
+      .readings({
+        sensors: s.resolveSensors(['freezer']),
+        range: s.range('2025-11-01', '2025-11-03'),
+        interval: '1d',
+        measures: ['temperature'],
+      })
+      .sensors[0]!.points.map((p) => p.samples);
+    expect(days).toEqual([24 * 60, 25 * 60, 24 * 60]);
+  });
+
+  it('refuses a scan over too many buckets', async () => {
+    const s = await minutes('2025-11-01T04:00:00Z', '2025-11-01T05:00:00Z');
+    expect(() =>
+      s.readings({
+        sensors: s.resolveSensors(['freezer']),
+        range: s.range('2010-01-01'),
+        interval: '1m',
+        measures: ['temperature'],
+      }),
+    ).toThrow(/buckets \(max 20000\)/);
+  });
+});
