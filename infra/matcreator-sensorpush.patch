@@ -1,0 +1,131 @@
+diff --git a/infra/edge/Caddyfile b/infra/edge/Caddyfile
+index d67a40f..f01dacd 100644
+--- a/infra/edge/Caddyfile
++++ b/infra/edge/Caddyfile
+@@ -7,6 +7,7 @@
+ #   mathracer.mattstandiford.com ─▶ mathracer:3000  (MathRacer's app, alias on `edge`)
+ #   tiles.mattstandiford.com     ─▶ matcreator:3000 (MatCreator's app, alias on `edge`)
+ #   calories.mattstandiford.com  ─▶ calorietracker:3000 (Calorie Tracker, alias on `edge`)
++#   sensors.mattstandiford.com   ─▶ sensorpush:3000 (SensorPush MCP, alias on `edge`)
+ #
+ # Certificates are kept in the `app_caddy_data` volume, which this stack took
+ # over from MathRacer's old compose project (see CUTOVER.md), so the existing
+@@ -130,3 +131,19 @@ calories.mattstandiford.com {
+ 		defer
+ 	}
+ }
++
++sensors.mattstandiford.com {
++	# JSON API only (the Claude connector at /mcp): no pages, no browser use.
++	import hardened
++	# Small JSON-RPC bodies only; anything bigger is refused before it reaches the app.
++	request_body {
++		max_size 64KB
++	}
++	reverse_proxy sensorpush:3000
++	# No `log` directive: nothing here needs an access log.
++
++	header {
++		Content-Security-Policy "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
++		defer
++	}
++}
+diff --git a/scripts/backup/pull-to-mac.sh b/scripts/backup/pull-to-mac.sh
+index d6a11f9..b460609 100755
+--- a/scripts/backup/pull-to-mac.sh
++++ b/scripts/backup/pull-to-mac.sh
+@@ -32,7 +32,7 @@ gcloud compute ssh "$INSTANCE" "${GC[@]}" --command '
+   set -e
+   cd /opt
+   dirs=""
+-  for a in matcreator mathracer calorietracker; do
++  for a in matcreator mathracer calorietracker sensorpush; do
+     if sudo test -d "$a/data/backups"; then dirs="$dirs $a/data/backups"; fi
+   done
+   [ -n "$dirs" ] || { echo "no backup directories on the VM yet" >&2; exit 1; }
+@@ -47,7 +47,7 @@ mkdir -p "$DEST"
+ chmod 700 "$DEST" # the backups hold password hashes
+ tar -xf "$WORK/pull.tar" -C "$WORK"
+ NEW=0
+-for app in matcreator mathracer calorietracker; do
++for app in matcreator mathracer calorietracker sensorpush; do
+   src=$WORK/$app/data/backups
+   [[ -d $src ]] || continue
+   mkdir -p "$DEST/$app"
+diff --git a/scripts/backup/restore.sh b/scripts/backup/restore.sh
+index c664a26..74d89fe 100755
+--- a/scripts/backup/restore.sh
++++ b/scripts/backup/restore.sh
+@@ -3,7 +3,7 @@
+ # Fetch a backup and prove it restores. With --apply, also swap it in on the
+ # VM. Run it from your Mac (gcloud signed in as the project owner).
+ #
+-#   scripts/backup/restore.sh <matcreator|mathracer|calorietracker> [latest | gs://… | object-name | ./local.sqlite.gz] [--apply] [--keep]
++#   scripts/backup/restore.sh <matcreator|mathracer|calorietracker|sensorpush> [latest | gs://… | object-name | ./local.sqlite.gz] [--apply] [--keep]
+ #
+ # Without --apply (the restore drill; production is not touched):
+ #   downloads the backup (or takes a local file, e.g. from pull-to-mac.sh),
+@@ -40,7 +40,7 @@ for arg in "$@"; do
+     --apply) APPLY=1 ;;
+     --keep) KEEP=1 ;;
+     -h | --help) usage ;;
+-    matcreator | mathracer | calorietracker) APP=$arg ;;
++    matcreator | mathracer | calorietracker | sensorpush) APP=$arg ;;
+     *) WHICH=$arg ;;
+   esac
+ done
+@@ -48,6 +48,7 @@ case "$APP" in
+   matcreator) DOMAIN=tiles.mattstandiford.com ;;
+   mathracer) DOMAIN=mathracer.mattstandiford.com ;;
+   calorietracker) DOMAIN=calories.mattstandiford.com ;;
++  sensorpush) DOMAIN=sensors.mattstandiford.com ;;
+   *) usage ;;
+ esac
+ command -v sqlite3 >/dev/null || { echo "✗ sqlite3 not found" >&2; exit 1; }
+diff --git a/scripts/backup/sqlite-backup.sh b/scripts/backup/sqlite-backup.sh
+index 3411404..6341228 100755
+--- a/scripts/backup/sqlite-backup.sh
++++ b/scripts/backup/sqlite-backup.sh
+@@ -28,7 +28,7 @@
+ #
+ # Config (environment, normally from /etc/default/sqlite-backup):
+ #   BACKUP_BUCKET           bucket name; empty = local copies only (warns)
+-#   BACKUP_APPS             default "matcreator mathracer calorietracker". Each app lives at
++#   BACKUP_APPS             default "matcreator mathracer calorietracker sensorpush". Each app lives at
+ #                           /opt/<app>/{app,data}, and its DB is /data/<app>.sqlite
+ #                           inside its container.
+ #   BACKUP_KEEP_LOCAL_DAYS  default 7
+@@ -39,7 +39,7 @@ set -euo pipefail
+ umask 077
+ 
+ BACKUP_BUCKET=${BACKUP_BUCKET-}
+-BACKUP_APPS=${BACKUP_APPS:-matcreator mathracer calorietracker}
++BACKUP_APPS=${BACKUP_APPS:-matcreator mathracer calorietracker sensorpush}
+ BACKUP_KEEP_LOCAL_DAYS=${BACKUP_KEEP_LOCAL_DAYS:-7}
+ ROOT=${BACKUP_ROOT:-}
+ DOCKER=${BACKUP_DOCKER:-docker}
+diff --git a/scripts/backup/sqlite-restore.sh b/scripts/backup/sqlite-restore.sh
+index 7ecbfa0..86a73bb 100755
+--- a/scripts/backup/sqlite-restore.sh
++++ b/scripts/backup/sqlite-restore.sh
+@@ -4,7 +4,7 @@
+ # installed as /usr/local/sbin/sqlite-restore by install.sh. You normally reach
+ # it through scripts/backup/restore.sh --apply from your Mac.
+ #
+-#   sudo sqlite-restore <matcreator|mathracer|calorietracker> <backup.sqlite | backup.sqlite.gz | pre-restore-dir/>
++#   sudo sqlite-restore <matcreator|mathracer|calorietracker|sensorpush> <backup.sqlite | backup.sqlite.gz | pre-restore-dir/>
+ #
+ #   1. Stages the backup in /opt/<app>/data/restore-incoming/ (owner 1000) and
+ #      checks it with PRAGMA integrity_check INSIDE the app's image (the VM has
+@@ -30,9 +30,9 @@ DOCKER=${SQLITE_RESTORE_DOCKER:-docker}
+ APP_UID=${SQLITE_RESTORE_UID:-1000:1000}
+ 
+ case "$APP" in
+-  matcreator | mathracer | calorietracker) ;;
++  matcreator | mathracer | calorietracker | sensorpush) ;;
+   *)
+-    echo "usage: sudo sqlite-restore <matcreator|mathracer|calorietracker> <backup.sqlite[.gz] | pre-restore-dir/>" >&2
++    echo "usage: sudo sqlite-restore <matcreator|mathracer|calorietracker|sensorpush> <backup.sqlite[.gz] | pre-restore-dir/>" >&2
+     exit 2
+     ;;
+ esac

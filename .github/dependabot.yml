@@ -1,0 +1,32 @@
+# Dependabot: keeps the lockfile and CI actions current.
+#
+# - Weekly (Monday morning ET), minor and patch updates arrive as ONE grouped
+#   PR; major versions come as separate PRs, since they can break things.
+# - Security advisories open a PR straight away once "Dependabot security
+#   updates" is on (repo Settings -> Code security). Those aren't grouped.
+# - CI runs on every Dependabot PR (`npm ci` with the same npm as the Docker
+#   build, then the full test suite), so a bad update fails before it's merged.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: '06:00'
+      timezone: America/New_York
+    open-pull-requests-limit: 5
+    groups:
+      npm-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: '06:00'
+      timezone: America/New_York
+    groups:
+      github-actions:
+        patterns: ['*']
