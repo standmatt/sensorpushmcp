@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
 
 await build({
-  entryPoints: ['src/index.ts'],
+  entryPoints: ['src/index.ts', 'src/import-cli.ts'],
   outdir: 'dist',
   bundle: true,
   platform: 'node',

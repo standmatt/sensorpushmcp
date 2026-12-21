@@ -112,6 +112,11 @@ Backups: the nightly job (MatCreator repo, `scripts/backup/`) writes
 sensor data (no secrets; the SensorPush token stays in memory). Restore with
 that repo's `scripts/backup/restore.sh sensorpush …`.
 
+Import older history from the SensorPush app (see README, "Older history"):
+`./scripts/import-csv.sh ~/Downloads/SensorPushData.zip --dry-run`, then without
+`--dry-run`. It runs in a one-off container with its own memory limit and
+deletes the upload afterwards.
+
 Change the SensorPush password: change it at SensorPush, then
 `./scripts/set-keys.sh sensorpush`. Rotate the connector key:
 `./scripts/set-keys.sh mcp`, then update the header in Claude's connector settings.

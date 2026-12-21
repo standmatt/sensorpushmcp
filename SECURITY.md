@@ -84,6 +84,10 @@ token is renewed, so the server must hold them in a usable form.
 
 ## Data
 
+- [x] CSV imports (`scripts/import-csv.sh`) travel over IAP ssh, sit in the
+      app's data volume (owner 1000, mode 600) only while importing, and are
+      deleted afterwards, also when the import fails.
+
 - [x] Nightly WAL-safe backup to the private GCS bucket with the same job as the
       other apps (60-day retention, write-only service account), once
       `infra/matcreator-sensorpush.patch` is applied.
