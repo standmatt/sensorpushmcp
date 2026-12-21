@@ -86,20 +86,21 @@ export class Store {
     readonly db: DB,
     readonly timeZone: string,
     readonly now: () => number = Date.now,
-  ) {
-    // Local wall-clock ms for an instant, so buckets (hours, days) line up with
-    // local time across DST. Offsets only change on the hour, so cache per hour.
-    db.function('local_ms', { deterministic: true }, (ms: unknown) => {
-      const t = Number(ms);
-      const hour = Math.floor(t / 3_600_000);
-      let off = this.offsetCache.get(hour);
-      if (off === undefined) {
-        if (this.offsetCache.size > 200_000) this.offsetCache.clear();
-        off = offsetMinutes(t, timeZone);
-        this.offsetCache.set(hour, off);
-      }
-      return t + off * 60_000;
-    });
+  ) {}
+
+  /**
+   * Local wall-clock ms for an instant, so buckets (hours, days) line up with
+   * local time across DST. Offsets only change on the hour, so they're cached per hour.
+   */
+  private localMs(t: number): number {
+    const hour = Math.floor(t / 3_600_000);
+    let off = this.offsetCache.get(hour);
+    if (off === undefined) {
+      if (this.offsetCache.size > 200_000) this.offsetCache.clear();
+      off = offsetMinutes(t, this.timeZone);
+      this.offsetCache.set(hour, off);
+    }
+    return t + off * 60_000;
   }
 
   // ── Sync state ────────────────────────────────────────────────────────────
@@ -447,30 +448,63 @@ export class Store {
       } else {
         const size = INTERVALS[interval];
         if (!Number.isInteger(size)) throw badRequest(`Unknown interval ${String(interval)}`);
-        const cols = measures
-          .map((m) => `AVG(${m}) AS ${m}_avg, MIN(${m}) AS ${m}_min, MAX(${m}) AS ${m}_max`)
-          .join(', ');
+        // Aggregated here while reading in primary-key (time) order, not with SQL
+        // GROUP BY: that sorts every row in the range through a temp table, and
+        // the container's /tmp is a 16 MB tmpfs (it failed with "database or disk
+        // is full" once years of history were imported). Memory here is one
+        // accumulator per bucket.
+        const k = measures.length;
+        const buckets = new Map<
+          number,
+          { n: number; sum: number[]; cnt: number[]; min: number[]; max: number[] }
+        >();
         const rows = this.db
           .prepare(
-            `SELECT CAST(local_ms(observed) AS INTEGER) / ${size} AS bucket, COUNT(*) AS n, ${cols}
-             FROM samples WHERE sensor_id = ? AND observed >= ? AND observed < ?
-             GROUP BY bucket ORDER BY bucket`,
+            `SELECT observed, ${measures.join(', ')} FROM samples
+             WHERE sensor_id = ? AND observed >= ? AND observed < ? ORDER BY observed`,
           )
-          .all(s.id, range.from, range.to) as Array<Record<string, number | null>>;
-        if (total + rows.length > MAX_POINTS) throw tooMany(rows.length, total);
-        points = rows.map((r) => {
-          const out: Record<string, unknown> = {
-            start: this.localBucketIso(Number(r.bucket) * size),
-            samples: r.n,
-          };
-          for (const m of measures) {
-            if (r[`${m}_avg`] === null) continue;
-            out[`${m}_avg`] = round(r[`${m}_avg`]);
-            out[`${m}_min`] = round(r[`${m}_min`]);
-            out[`${m}_max`] = round(r[`${m}_max`]);
+          .raw(true)
+          .iterate(s.id, range.from, range.to) as IterableIterator<Array<number | null>>;
+        for (const row of rows) {
+          const key = Math.floor(this.localMs(row[0] as number) / size);
+          let b = buckets.get(key);
+          if (!b) {
+            if (total + buckets.size + 1 > MAX_POINTS) throw tooMany(buckets.size + 1, total);
+            b = {
+              n: 0,
+              sum: new Array<number>(k).fill(0),
+              cnt: new Array<number>(k).fill(0),
+              min: new Array<number>(k).fill(Infinity),
+              max: new Array<number>(k).fill(-Infinity),
+            };
+            buckets.set(key, b);
           }
-          return out;
-        });
+          b.n++;
+          for (let i = 0; i < k; i++) {
+            const v = row[i + 1];
+            if (v === null || v === undefined) continue;
+            b.sum[i]! += v;
+            b.cnt[i]!++;
+            if (v < b.min[i]!) b.min[i] = v;
+            if (v > b.max[i]!) b.max[i] = v;
+          }
+        }
+        // Sorted, since the repeated fall-back hour can revisit a bucket.
+        points = [...buckets.entries()]
+          .sort((a, b) => a[0] - b[0])
+          .map(([key, b]) => {
+            const out: Record<string, unknown> = {
+              start: this.localBucketIso(key * size),
+              samples: b.n,
+            };
+            measures.forEach((m, i) => {
+              if (b.cnt[i] === 0) return;
+              out[`${m}_avg`] = round(b.sum[i]! / b.cnt[i]!);
+              out[`${m}_min`] = round(b.min[i]);
+              out[`${m}_max`] = round(b.max[i]);
+            });
+            return out;
+          });
       }
       total += points.length;
       result.push({ sensor: { id: s.id, name: s.name }, points });

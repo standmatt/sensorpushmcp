@@ -173,3 +173,36 @@ describe('store input guards', () => {
     );
   });
 });
+
+describe('query plans', () => {
+  it('get_readings never sorts through a temp table (the container /tmp is a 16 MB tmpfs)', async () => {
+    const { app } = await seeded(2);
+    const s = app.store;
+    const seen: string[] = [];
+    const prepare = s.db.prepare.bind(s.db);
+    s.db.prepare = ((sql: string) => {
+      // Only queries over samples grow with history (sorting the sensor list is fine).
+      if (/FROM samples/.test(sql)) seen.push(sql);
+      return prepare(sql);
+    }) as typeof s.db.prepare;
+    for (const interval of ['raw', '5m', '1h', '1d'] as const) {
+      s.readings({
+        sensors: s.resolveSensors(['freezer']),
+        range: s.range(interval === 'raw' ? '1h' : '2d'),
+        interval,
+        measures: ['temperature', 'humidity'],
+      });
+    }
+    s.db.prepare = prepare;
+    const params = ['A.1', 0, Date.now()];
+    for (const sql of seen) {
+      const n = (sql.match(/\?/g) ?? []).length;
+      const plan = prepare(`EXPLAIN QUERY PLAN ${sql}`)
+        .all(...params.slice(0, n))
+        .map((r) => (r as { detail: string }).detail)
+        .join(' | ');
+      expect(plan, sql).not.toMatch(/TEMP B-TREE/);
+    }
+    expect(seen.length).toBeGreaterThan(0);
+  });
+});
