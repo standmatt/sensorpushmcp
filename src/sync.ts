@@ -161,17 +161,24 @@ export class SyncJob {
           stopTime: new Date(stop).toISOString(),
           limit: config.limit,
           measures: [...MEASURES],
-          active: false,
         });
         apiCalls++;
         pages++;
-        samplesAdded += store.insertSamples(res.sensors ?? {});
+        const added = store.insertSamples(res.sensors ?? {});
+        samplesAdded += added;
         const next = this.nextStart(start, stop, res);
         start = next;
         // Everything before `start` is now stored for every sensor. Never move
         // the cursor backwards (the overlap and deep resync re-read old data).
         cursor = Math.max(start, stored === null ? -Infinity : Number(stored));
         store.setState('samples_cursor', String(cursor));
+        // Progress for a long backfill (a run otherwise logs only when it ends).
+        if (added > 0) {
+          this.log?.info(
+            { added, through: new Date(start).toISOString() },
+            'SensorPush sync window',
+          );
+        }
       }
       const incomplete = start < runStart;
       if (deep && !incomplete) store.setState('deep_resync_at', String(runStart));

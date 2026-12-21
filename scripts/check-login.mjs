@@ -29,7 +29,7 @@ async function post(path, body, token) {
 try {
   const { authorization } = await post('/oauth/authorize', { email, password });
   const { accesstoken } = await post('/oauth/accesstoken', { authorization });
-  const sensors = await post('/devices/sensors', { active: false }, accesstoken);
+  const sensors = await post('/devices/sensors', {}, accesstoken);
   const names = Object.values(sensors).map((s) => s.name);
   console.log(`  ✓ login works; ${names.length} sensor(s): ${names.join(', ')}`);
 } catch (err) {

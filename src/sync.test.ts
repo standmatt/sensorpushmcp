@@ -110,6 +110,17 @@ describe('sync', () => {
     expect(count(h)).toBe(10 * 24);
   });
 
+  it('never filters to inactive sensors (active: false means ONLY inactive)', async () => {
+    const h = setup();
+    h.api.fill('B.2', T0 - DAY, T0, HOUR, () => ({ temperature: 70 }));
+    const r = await h.app.sync!.runOnce();
+    expect(r.samplesAdded).toBe(24);
+    expect(h.app.store.allSensors().map((s) => s.name)).toEqual(['Freezer', 'Living Room']);
+    for (const c of h.api.calls.filter((c) => c.endpoint === 'samples')) {
+      expect(c.req).not.toHaveProperty('active');
+    }
+  });
+
   it('shares a run in progress', async () => {
     const h = setup();
     const [a, b] = await Promise.all([h.app.sync!.runOnce(), h.app.sync!.runOnce()]);

@@ -82,6 +82,12 @@ export const MIGRATIONS: readonly string[] = [
     value TEXT NOT NULL
   );
   `,
+  // 2: the first deploy (2026-12-21) synced with `active: false`, which SensorPush
+  // treats as "only inactive sensors", so it walked part of the backfill and
+  // stored nothing. Forget the cursor so the backfill starts over.
+  `
+  DELETE FROM sync_state WHERE key IN ('samples_cursor', 'deep_resync_at', 'metadata_at');
+  `,
 ];
 
 export function openDb(path: string = resolveDbPath()): DB {
