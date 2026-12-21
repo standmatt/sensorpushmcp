@@ -89,8 +89,9 @@ All from the Mac, with `gcloud` signed in. Each step is a production change.
      `Bearer <connector key>` (from step 4)
 
 8. **Watch the backfill.** Ask Claude for `sync_status`, or check the logs. A
-   year of history takes about an hour. It goes oldest first, so today's
-   readings appear at the end of that hour.
+   pulls your whole SensorPush history, oldest first, at about an hour per year
+   of it (the logs show `SensorPush backfill starting` with the oldest sample
+   found, then one line per window). Today's readings appear at the end.
 
 ## Later deploys
 

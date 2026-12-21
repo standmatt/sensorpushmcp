@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { MIGRATIONS, openDb } from './db';
 
 describe('migrations', () => {
-  it('migration 2 restarts the backfill on a database from the first deploy', () => {
+  it('migrations 2 and 3 restart the backfill on a database from the first deploy', () => {
     const dir = mkdtempSync(join(tmpdir(), 'sp-db-'));
     try {
       const path = join(dir, 'sensorpush.sqlite');

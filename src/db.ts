@@ -88,6 +88,12 @@ export const MIGRATIONS: readonly string[] = [
   `
   DELETE FROM sync_state WHERE key IN ('samples_cursor', 'deep_resync_at', 'metadata_at');
   `,
+  // 3: the backfill now starts at the oldest sample SensorPush has instead of a
+  // year back. Forget the cursor once so it restarts there; samples already
+  // stored are skipped.
+  `
+  DELETE FROM sync_state WHERE key IN ('samples_cursor', 'deep_resync_at');
+  `,
 ];
 
 export function openDb(path: string = resolveDbPath()): DB {

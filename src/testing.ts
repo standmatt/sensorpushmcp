@@ -41,7 +41,7 @@ export class FakeApi implements SensorPushApi {
   data: Record<string, ApiSample[]> = { 'A.1': [], 'B.2': [], 'C.3': [] };
   calls: { endpoint: string; req?: SamplesRequest }[] = [];
   failNext: Error | null = null;
-  /** Make the next response truncated with this last_time. */
+  /** Make the next window call (limit > 1, not a probe) truncated with this last_time. */
   truncateAt: number | null = null;
 
   async sensors() {
@@ -61,8 +61,8 @@ export class FakeApi implements SensorPushApi {
     }
     const start = Date.parse(req.startTime!);
     let stop = Date.parse(req.stopTime!);
-    const truncated = this.truncateAt !== null;
-    if (this.truncateAt !== null) {
+    const truncated = this.truncateAt !== null && req.limit > 1;
+    if (truncated && this.truncateAt !== null) {
       stop = this.truncateAt;
       this.truncateAt = null;
     }
