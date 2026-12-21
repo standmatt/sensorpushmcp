@@ -1,0 +1,77 @@
+# Deploy stack for the `mathracer` GCP VM, alongside MathRacer, MatCreator and
+# Calorie Tracker. deploy.sh ships this repo to /opt/sensorpush/app and runs
+# `docker compose up -d --build` there.
+#
+#   edge Caddy (/opt/edge, MatCreator repo infra/edge/) ──▶ sensorpush:3000
+#   SQLite: /opt/sensorpush/data on the host  ▶  /data in the container
+#   Secrets: /opt/sensorpush/secrets.env (root, 600; written by scripts/set-keys.sh)
+#
+# TLS, HSTS and the security headers live in the shared edge proxy, not here.
+
+# Explicit project name: /opt/*/app would otherwise all be project "app", and one
+# app's `up --remove-orphans` would delete the others' containers.
+name: sensorpush
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: '10m'
+    max-file: '3'
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      NODE_ENV: production
+      PORT: '3000'
+      HOST: 0.0.0.0
+      DATABASE_PATH: /data/sensorpush.sqlite
+      SP_PUBLIC_HOST: sensors.mattstandiford.com
+      SP_TIMEZONE: America/New_York
+    # SP_MCP_KEY_HASH (a hash only; the raw key is shown once by set-keys.sh),
+    # SENSORPUSH_EMAIL and SENSORPUSH_PASSWORD_B64 (the SensorPush login, which
+    # has to be usable, so it can't be hashed).
+    env_file:
+      - /opt/sensorpush/secrets.env
+    volumes:
+      - /opt/sensorpush/data:/data
+    expose:
+      - '3000'
+    # No published ports. The only way in is the edge Caddy on the shared network.
+    networks:
+      edge:
+        aliases:
+          - sensorpush
+    init: true
+    # Hardening, same as the other apps.
+    user: '1000:1000'
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # 1 GB VM shared by four apps. Node sizes its heap from the cgroup limit.
+    mem_limit: 192m
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "require('http').get('http://127.0.0.1:3000/api/health',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+networks:
+  # Created and owned by the shared edge stack (/opt/edge).
+  edge:
+    external: true

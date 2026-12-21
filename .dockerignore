@@ -1,0 +1,5 @@
+# Keep the build context tiny. dist/ is deliberately included (prebuilt).
+*
+!package.json
+!package-lock.json
+!dist/
